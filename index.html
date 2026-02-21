@@ -161,7 +161,7 @@
   <main class="app">
     <header class="head">
       <h1>Indeed Budget CSV Converter</h1>
-      <p>Upload your input CSV and the output-template CSV, then download a converted CSV with updated budgets and campaign dates.</p>
+      <p>Upload your input CSV only, then download a converted CSV generated from the fixed Indeed output template.</p>
     </header>
 
     <section class="content">
@@ -183,6 +183,8 @@
 
   <script>
     const inputEl = document.getElementById('inputCsv');
+    // Backward-compat shim for stale code paths that may still reference templateEl.
+    const templateEl = document.getElementById('templateCsv') || { files: [null] };
     const convertBtn = document.getElementById('convertBtn');
     const downloadBtn = document.getElementById('downloadBtn');
     const statusEl = document.getElementById('status');
@@ -513,10 +515,9 @@ Travis Perkins - #TP/A/Untiered - £30 (Updated 11/12),YES,#TP/A/Untiered,,,NOW,
 
     convertBtn.addEventListener('click', async () => {
       const inputFile = inputEl.files[0];
-      const templateFile = templateEl.files[0];
 
-      if (!inputFile || !templateFile) {
-        setStatus('Please select both files before converting.', 'bad');
+      if (!inputFile) {
+        setStatus('Please select the input CSV before converting.', 'bad');
         downloadBtn.disabled = true;
         auditEl.hidden = true;
         return;
@@ -526,10 +527,8 @@ Travis Perkins - #TP/A/Untiered - £30 (Updated 11/12),YES,#TP/A/Untiered,,,NOW,
         setStatus('Converting...');
         downloadBtn.disabled = true;
 
-        const [inputText, templateText] = await Promise.all([
-          readFileAsText(inputFile),
-          readFileAsText(templateFile)
-        ]);
+        const inputText = await readFileAsText(inputFile);
+        const templateText = HARD_CODED_TEMPLATE_CSV;
 
         const inputRows = parseCsv(inputText);
         const templateRows = parseCsv(templateText);
