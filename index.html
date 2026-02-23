@@ -308,15 +308,25 @@ Travis Perkins - #TP/A/Untiered - £30 (Updated 11/12),YES,#TP/A/Untiered,,,NOW,
       }).join(',')).join('\r\n');
     }
 
-    function normalizeMoney(value) {
-      const trimmed = (value || '').trim();
-      if (!trimmed) return '';
-      if (trimmed.startsWith('£')) return trimmed;
-      return `£${trimmed}`;
+    function parseBudgetNumber(value) {
+      const raw = (value || '').trim();
+      if (!raw) return 0;
+      const cleaned = raw.replace(/£/g, '').replace(/,/g, '').trim();
+      if (!/^\d+(\.\d+)?$/.test(cleaned)) {
+        throw new Error(`Invalid Auto Budget value: "${value}"`);
+      }
+      return Number(cleaned);
     }
 
-    function isMoney(value) {
-      return /^£\d{1,3}(,\d{3})*(\.\d{2})?$|^£\d+(\.\d{2})?$/.test(value);
+    function formatMoneyForCampaignName(value) {
+      const fixed = Number(value || 0);
+      return `£${fixed.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    }
+
+    function formatNumberForBudgetAmount(value) {
+      const numeric = Number(value || 0);
+      if (!Number.isFinite(numeric)) return '0';
+      return `${numeric}`;
     }
 
     function getDateStamp() {
@@ -374,10 +384,7 @@ Travis Perkins - #TP/A/Untiered - £30 (Updated 11/12),YES,#TP/A/Untiered,,,NOW,
         }
 
         const budgetRaw = row[2] || '';
-        const budget = normalizeMoney(budgetRaw);
-        if (!budget || !isMoney(budget)) {
-          throw new Error(`Invalid Auto Budget for ${hashtag}: "${budgetRaw}"`);
-        }
+        const budget = parseBudgetNumber(budgetRaw);
         budgetMap.set(hashtag, budget);
       }
 
@@ -412,10 +419,13 @@ Travis Perkins - #TP/A/Untiered - £30 (Updated 11/12),YES,#TP/A/Untiered,,,NOW,
       const header = templateRows[0] || [];
       const idxCampaignName = header.indexOf('Campaign Name');
       const idxJobsQuery = header.indexOf('Jobs Query');
-      const idxBudgetAmount = header.indexOf('BudgetAmount');
+      const idxPaused = header.indexOf('Paused');
+      const idxBudgetAmount = header.indexOf('Budget Amount') >= 0
+        ? header.indexOf('Budget Amount')
+        : header.indexOf('BudgetAmount');
 
-      if (idxCampaignName < 0 || idxJobsQuery < 0 || idxBudgetAmount < 0) {
-        throw new Error('Template must contain Campaign Name, Jobs Query, and BudgetAmount columns.');
+      if (idxCampaignName < 0 || idxJobsQuery < 0 || idxBudgetAmount < 0 || idxPaused < 0) {
+        throw new Error('Template must contain Campaign Name, Paused, Jobs Query, and Budget Amount/BudgetAmount columns.');
       }
 
       const templateQuerySet = new Set();
@@ -459,15 +469,23 @@ Travis Perkins - #TP/A/Untiered - £30 (Updated 11/12),YES,#TP/A/Untiered,,,NOW,
         if (!jobsQuery) continue;
 
         if (budgetMap.has(jobsQuery)) {
-          const budget = budgetMap.get(jobsQuery);
+          const sourceBudget = budgetMap.get(jobsQuery);
+          const isZeroOrMissing = !sourceBudget || sourceBudget === 0;
+          const outputBudget = isZeroOrMissing ? 30 : sourceBudget;
+          const budgetForName = formatMoneyForCampaignName(sourceBudget);
           const oldBudget = row[idxBudgetAmount] || '';
+          const oldPaused = row[idxPaused] || '';
           const oldCampaign = row[idxCampaignName] || '';
-          row[idxBudgetAmount] = budget;
-          row[idxCampaignName] = updateCampaignName(row[idxCampaignName] || '', jobsQuery, budget, dateStamp);
+          row[idxPaused] = isZeroOrMissing ? 'YES' : '';
+          row[idxBudgetAmount] = formatNumberForBudgetAmount(outputBudget);
+          row[idxCampaignName] = updateCampaignName(row[idxCampaignName] || '', jobsQuery, budgetForName, dateStamp);
           auditRows.push({
             jobsQuery,
             oldBudget,
-            newBudget: budget,
+            oldPaused,
+            newPaused: row[idxPaused],
+            sourceBudget: formatNumberForBudgetAmount(sourceBudget),
+            newBudget: row[idxBudgetAmount],
             oldCampaign,
             newCampaign: row[idxCampaignName]
           });
@@ -491,6 +509,9 @@ Travis Perkins - #TP/A/Untiered - £30 (Updated 11/12),YES,#TP/A/Untiered,,,NOW,
       const tableRows = auditRows.map((r) => (
         `<tr>
           <td>${escape(r.jobsQuery)}</td>
+          <td>${escape(r.oldPaused)}</td>
+          <td>${escape(r.newPaused)}</td>
+          <td>${escape(r.sourceBudget)}</td>
           <td>${escape(r.oldBudget)}</td>
           <td>${escape(r.newBudget)}</td>
           <td>${escape(r.newCampaign)}</td>
@@ -502,6 +523,9 @@ Travis Perkins - #TP/A/Untiered - £30 (Updated 11/12),YES,#TP/A/Untiered,,,NOW,
           <thead>
             <tr>
               <th>Jobs Query</th>
+              <th>Old Paused</th>
+              <th>New Paused</th>
+              <th>Source Budget</th>
               <th>Old BudgetAmount</th>
               <th>New BudgetAmount</th>
               <th>New Campaign Name</th>
@@ -511,6 +535,63 @@ Travis Perkins - #TP/A/Untiered - £30 (Updated 11/12),YES,#TP/A/Untiered,,,NOW,
         </table>
       `;
       auditEl.hidden = false;
+    }
+
+    function normalizeToNewSchema(rows) {
+      if (!rows.length) return rows;
+      const oldHeader = rows[0];
+      const idx = {
+        campaign: oldHeader.indexOf('Campaign Name'),
+        paused: oldHeader.indexOf('Paused'),
+        query: oldHeader.indexOf('Jobs Query'),
+        budget: oldHeader.indexOf('Budget Amount') >= 0 ? oldHeader.indexOf('Budget Amount') : oldHeader.indexOf('BudgetAmount'),
+        cpa: oldHeader.indexOf('Target CPA'),
+        endDate: oldHeader.indexOf('End Date'),
+        startDate: oldHeader.indexOf('Start Date'),
+        outcomes: oldHeader.indexOf('Target Outcomes'),
+        token: oldHeader.indexOf('Tracking Token'),
+        budgetType: oldHeader.indexOf('Budget Type'),
+        prorate: oldHeader.indexOf('Prorate First Month'),
+        objective: oldHeader.indexOf('Objective Choice'),
+        additionalReach: oldHeader.indexOf('Additional Ads Reach') >= 0 ? oldHeader.indexOf('Additional Ads Reach') : oldHeader.indexOf('TMN')
+      };
+
+      const newRows = [[
+        'Campaign Name',
+        'Paused',
+        'Jobs Query',
+        'Budget Amount',
+        'Target CPA',
+        'End Date',
+        'Start Date',
+        'Target Outcomes',
+        'Tracking Token',
+        'Budget Type',
+        'Prorate First Month',
+        'Objective Choice',
+        'Additional Ads Reach'
+      ]];
+
+      for (let i = 1; i < rows.length; i += 1) {
+        const r = rows[i] || [];
+        newRows.push([
+          r[idx.campaign] || '',
+          r[idx.paused] || '',
+          r[idx.query] || '',
+          r[idx.budget] || '',
+          r[idx.cpa] || '',
+          r[idx.endDate] || '',
+          r[idx.startDate] || '',
+          r[idx.outcomes] || '',
+          r[idx.token] || '',
+          r[idx.budgetType] || '',
+          r[idx.prorate] || '',
+          r[idx.objective] || '',
+          r[idx.additionalReach] || ''
+        ]);
+      }
+
+      return newRows;
     }
 
     convertBtn.addEventListener('click', async () => {
@@ -534,7 +615,8 @@ Travis Perkins - #TP/A/Untiered - £30 (Updated 11/12),YES,#TP/A/Untiered,,,NOW,
         const templateRows = parseCsv(templateText);
         const budgetMap = extractBudgetsFromInput(inputRows);
         const result = transform(templateRows, budgetMap);
-        convertedCsv = toCsv(result.rows);
+        const newSchemaRows = normalizeToNewSchema(result.rows);
+        convertedCsv = toCsv(newSchemaRows);
         renderAudit(result.auditRows);
 
         setStatus(
